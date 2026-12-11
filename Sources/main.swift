@@ -18,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Ask for Screen Recording once per launch; the menu offers a way to grant it later.
         if !Permission.hasScreenAccess { CGRequestScreenCaptureAccess() }
+        // With permission, fetch the display list now so the first capture starts instantly.
+        Capturer.shared.prewarm()
 
         // Launch at login is on by default: register once on first run; the menu toggle can turn it off.
         if !UserDefaults.standard.bool(forKey: "didSetupLoginItem.Snipt") {

@@ -11,7 +11,7 @@ VERSION="${VERSION:-0.9.2}"   # shown in Finder's Get Info and at the top of the
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
+swiftc -O -wmo -swift-version 5 -target arm64-apple-macos14.0 \
   -framework AppKit -framework ScreenCaptureKit -framework ServiceManagement -framework Carbon \
   Sources/*.swift -o "$APP/Contents/MacOS/Snipt"
 

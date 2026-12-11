@@ -98,7 +98,15 @@ enum Permission {
     /// Whether Screen Recording is granted, checked live and without ever prompting.
     /// `CGPreflightScreenCaptureAccess()` keeps its first answer for the whole process, so after the
     /// user grants access we also look at other apps' window titles, which macOS only reveals then.
+    /// Once granted, the answer is kept: macOS asks the user to restart the app if access is removed.
     static var hasScreenAccess: Bool {
+        if granted { return true }
+        granted = checkScreenAccess()
+        return granted
+    }
+    nonisolated(unsafe) private static var granted = false
+
+    private static func checkScreenAccess() -> Bool {
         if CGPreflightScreenCaptureAccess() { return true }
         let me = getpid()
         let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)

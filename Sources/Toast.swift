@@ -7,12 +7,12 @@ final class Toast {
     private var panel: NSPanel?
     private var hideWork: DispatchWorkItem?
 
-    func show(image: CGImage, scale: CGFloat, url: URL, on screen: NSScreen) {
+    /// `thumbnail` is a small copy of the capture; `pointSize` is the capture's size in points.
+    func show(thumbnail: CGImage, pointSize pts: NSSize, url: URL, on screen: NSScreen) {
         panel?.orderOut(nil)
         hideWork?.cancel()
 
         let thumbMax = NSSize(width: 220, height: 130)
-        let pts = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let f = min(1, thumbMax.width / max(pts.width, 1), thumbMax.height / max(pts.height, 1))
         let thumb = NSSize(width: max(24, (pts.width * f).rounded()), height: max(24, (pts.height * f).rounded()))
         let pad: CGFloat = 10
@@ -36,7 +36,7 @@ final class Toast {
         }
         let iv = NSImageView(frame: NSRect(x: (width - thumb.width) / 2, y: height - pad - thumb.height,
                                            width: thumb.width, height: thumb.height))
-        iv.image = NSImage(cgImage: image, size: pts)
+        iv.image = NSImage(cgImage: thumbnail, size: thumb)
         iv.imageScaling = .scaleProportionallyUpOrDown
         iv.wantsLayer = true
         iv.layer?.cornerRadius = 4

@@ -1,5 +1,8 @@
 import AppKit
+import ImageIO
+import QuartzCore
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 /// Runs one capture: freezes every display, lets the user drag a rectangle on one of them,
 /// then hands the cropped pixels to `Saver`. Esc or right-click cancels.
@@ -10,8 +13,31 @@ final class Capturer {
     private var overlays: [OverlayWindow] = []
     private var keyMonitor: Any?
     private var busy = false
+    /// Displays and this app's SCRunningApplication, fetched ahead of time so a capture doesn't wait for it.
+    private var content: SCShareableContent?
 
     var isActive: Bool { busy || !overlays.isEmpty }
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                Capturer.shared.content = nil
+                Capturer.shared.prewarm()
+            }
+        }
+    }
+
+    /// Fetches the shareable content in the background. Only with permission: without it,
+    /// ScreenCaptureKit would show the system pop-up.
+    func prewarm() {
+        guard content == nil, Permission.hasScreenAccess else { return }
+        Task { @MainActor in
+            if let c = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+                content = c
+            }
+        }
+    }
 
     func start() {
         guard !isActive else { return }
@@ -19,42 +45,64 @@ final class Capturer {
         guard Permission.hasScreenAccess else { askForPermission(); return }
         busy = true
         Task { @MainActor in
-            let shots = await Self.captureScreens()
+            var shots = await captureScreens(fresh: false)
+            if shots.isEmpty { shots = await captureScreens(fresh: true) }   // cached displays may be stale
             busy = false
             guard !shots.isEmpty else {
-                let a = NSAlert()
-                a.messageText = "Snipt couldn't capture the screen"
-                a.informativeText = "Check that Snipt is switched on in System Settings → Privacy & Security → Screen Recording."
-                NSApp.activate()
-                a.runModal()
+                alert("Snipt couldn't capture the screen",
+                      "Check that Snipt is switched on in System Settings → Privacy & Security → Screen Recording.")
                 return
             }
             show(shots)
         }
     }
 
-    // MARK: capture every display (frozen, full resolution)
+    // MARK: capture every display (frozen, full resolution, all at once)
 
-    private static func captureScreens() async -> [(NSScreen, CGImage)] {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        else { return [] }
+    private struct Job: @unchecked Sendable {
+        let index: Int
+        let filter: SCContentFilter
+        let config: SCStreamConfiguration
+    }
+
+    private func captureScreens(fresh: Bool) async -> [(NSScreen, CGImage)] {
+        if fresh || content == nil {
+            content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
+        guard let content else { return [] }
         let mine = content.applications.filter { $0.processID == getpid() }
-        var shots: [(NSScreen, CGImage)] = []
-        for screen in NSScreen.screens {
+        let screens = NSScreen.screens
+        var jobs: [Job] = []
+        for (i, screen) in screens.enumerated() {
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
                   let display = content.displays.first(where: { $0.displayID == number.uint32Value }) else { continue }
-            let filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: [])
             let cfg = SCStreamConfiguration()
             let scale = screen.backingScaleFactor
             cfg.width = Int((screen.frame.width * scale).rounded())
             cfg.height = Int((screen.frame.height * scale).rounded())
             cfg.captureResolution = .best
             cfg.showsCursor = false
-            if let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
-                shots.append((screen, img))
-            }
+            jobs.append(Job(index: i,
+                            filter: SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: []),
+                            config: cfg))
         }
-        return shots
+        let images = await Self.capture(jobs)
+        return jobs.compactMap { job in images[job.index].map { (screens[job.index], $0) } }
+    }
+
+    /// Captures every display in parallel, off the main actor.
+    nonisolated private static func capture(_ jobs: [Job]) async -> [Int: CGImage] {
+        await withTaskGroup(of: (Int, CGImage?).self) { group in
+            for job in jobs {
+                group.addTask {
+                    (job.index, try? await SCScreenshotManager.captureImage(contentFilter: job.filter,
+                                                                            configuration: job.config))
+                }
+            }
+            var out: [Int: CGImage] = [:]
+            for await (i, img) in group { if let img { out[i] = img } }
+            return out
+        }
     }
 
     // MARK: overlays
@@ -105,22 +153,32 @@ final class Capturer {
 
     func cancel() { close() }
 
-    private func finish(_ image: CGImage, scale: CGFloat, screen: NSScreen) {
+    private func finish(_ crop: CGImage, scale: CGFloat, screen: NSScreen) {
         close()
-        guard let shot = Saver.encode(image, scale: scale) else {
-            alert("Couldn't save the screenshot", "The image couldn't be converted to PNG.")
-            return
+        let pointSize = NSSize(width: CGFloat(crop.width) / scale, height: CGFloat(crop.height) / scale)
+        Task { @MainActor in
+            // Encoding and the thumbnail run off the main thread, so the fade-out never stalls.
+            let encoded = await Task.detached(priority: .userInitiated) {
+                (Saver.encodePNG(crop, scale: scale), Saver.thumbnail(crop, maxPixel: 440))
+            }.value
+            guard let png = encoded.0 else {
+                alert("Couldn't save the screenshot", "The image couldn't be converted to PNG.")
+                return
+            }
+            let shot = Saver.Shot(png: png, thumbnail: encoded.1, pointSize: pointSize)
+            // Clipboard first: if writing the file fails, the screenshot isn't lost.
+            if Settings.copyToClipboard { shot.copyToClipboard() }
+            await save(shot, screen: screen)
         }
-        // Clipboard first: if writing the file fails, the screenshot isn't lost.
-        if Settings.copyToClipboard { shot.copyToClipboard() }
-        save(shot, image: image, scale: scale, screen: screen)
     }
 
     /// Writes the file; on failure keeps the screenshot on the clipboard and offers another folder.
-    private func save(_ shot: Saver.Shot, image: CGImage, scale: CGFloat, screen: NSScreen) {
+    private func save(_ shot: Saver.Shot, screen: NSScreen) async {
         do {
-            let url = try shot.write()
-            if Settings.showToast { Toast.shared.show(image: image, scale: scale, url: url, on: screen) }
+            let url = try await Task.detached(priority: .userInitiated) { try shot.write() }.value
+            if Settings.showToast, let thumb = shot.thumbnail {
+                Toast.shared.show(thumbnail: thumb, pointSize: shot.pointSize, url: url, on: screen)
+            }
         } catch {
             if !Settings.copyToClipboard { shot.copyToClipboard() }
             let a = NSAlert()
@@ -140,7 +198,7 @@ final class Capturer {
             default:
                 return
             }
-            save(shot, image: image, scale: scale, screen: screen)
+            await save(shot, screen: screen)
         }
     }
 
@@ -169,7 +227,7 @@ final class OverlayWindow: NSPanel {
     let selectionView: SelectionView
 
     init(screen: NSScreen, image: CGImage) {
-        selectionView = SelectionView(image: image)
+        selectionView = SelectionView(image: image, scale: screen.backingScaleFactor)
         super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         setFrame(screen.frame, display: false)
@@ -188,7 +246,9 @@ final class OverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/// Draws the frozen screen dimmed, a crosshair, the selection in full brightness and its size.
+/// Shows the frozen screen dimmed, a crosshair, the selection in full brightness and its size.
+/// Everything is Core Animation layers: the frozen picture is set once as layer contents, and a
+/// mouse move only changes a few shape paths, so nothing full-screen is redrawn on the CPU.
 final class SelectionView: NSView {
     let image: CGImage
     var onSelect: ((CGImage, CGFloat) -> Void)?
@@ -198,9 +258,51 @@ final class SelectionView: NSView {
     private var current: NSPoint?
     private var pointer: NSPoint?
 
-    init(image: CGImage) {
+    private let dimLayer = CAShapeLayer()
+    private let borderLayer = CAShapeLayer()
+    private let outerLayer = CAShapeLayer()
+    private let guidesLayer = CAShapeLayer()
+    private let labelLayer = CALayer()
+    private let labelText = CATextLayer()
+    private let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+
+    init(image: CGImage, scale: CGFloat) {
         self.image = image
         super.init(frame: .zero)
+        // Layer-hosting: AppKit never draws this view; the root layer shows the frozen picture.
+        let root = CALayer()
+        root.contents = image
+        root.contentsGravity = .resize
+        root.magnificationFilter = .nearest
+        root.contentsScale = scale
+        root.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer = root
+        wantsLayer = true
+
+        dimLayer.fillRule = .evenOdd
+        dimLayer.fillColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        borderLayer.fillColor = nil
+        borderLayer.strokeColor = NSColor.white.cgColor
+        borderLayer.lineWidth = 1
+        outerLayer.fillColor = nil
+        outerLayer.strokeColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        outerLayer.lineWidth = 1
+        outerLayer.lineDashPattern = [4, 4]
+        guidesLayer.fillColor = nil
+        guidesLayer.strokeColor = NSColor.white.withAlphaComponent(0.55).cgColor
+        guidesLayer.lineWidth = 1
+        guidesLayer.lineDashPattern = [3, 3]
+        labelLayer.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
+        labelLayer.cornerRadius = 5
+        labelText.font = labelFont
+        labelText.fontSize = labelFont.pointSize
+        labelText.foregroundColor = NSColor.white.cgColor
+        labelText.contentsScale = scale
+        labelLayer.addSublayer(labelText)
+        for l in [dimLayer, borderLayer, outerLayer, guidesLayer, labelLayer] as [CALayer] {
+            l.contentsScale = scale
+            root.addSublayer(l)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -227,6 +329,12 @@ final class SelectionView: NSView {
             let p = w.mouseLocationOutsideOfEventStream
             pointer = bounds.contains(p) ? p : nil
         }
+        updateLayers()
+    }
+
+    override func layout() {
+        super.layout()
+        updateLayers()
     }
 
     override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
@@ -234,11 +342,11 @@ final class SelectionView: NSView {
         window?.makeKey()
         NSCursor.crosshair.set()
     }
-    override func mouseExited(with event: NSEvent) { pointer = nil; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { pointer = nil; updateLayers() }
     override func mouseMoved(with event: NSEvent) {
         pointer = convert(event.locationInWindow, from: nil)
         NSCursor.crosshair.set()
-        needsDisplay = true
+        updateLayers()
     }
 
     private func clamped(_ event: NSEvent) -> NSPoint {
@@ -249,20 +357,20 @@ final class SelectionView: NSView {
     override func mouseDown(with event: NSEvent) {
         anchor = clamped(event)
         current = anchor
-        needsDisplay = true
+        updateLayers()
     }
 
     override func mouseDragged(with event: NSEvent) {
         current = clamped(event)
         pointer = current
-        needsDisplay = true
+        updateLayers()
     }
 
     override func mouseUp(with event: NSEvent) {
         current = clamped(event)
         guard let r = selection, r.width >= 3, r.height >= 3 else {
             // A click without a drag: keep waiting for a real selection.
-            anchor = nil; current = nil; needsDisplay = true
+            anchor = nil; current = nil; updateLayers()
             return
         }
         let s = pixelScale
@@ -276,77 +384,79 @@ final class SelectionView: NSView {
         if event.keyCode == 53 { onCancel?() } else { super.keyDown(with: event) }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.interpolationQuality = .none
-        ctx.draw(image, in: bounds)
+    /// Moves the dim, border, guides and label to the current state, without implicit animations.
+    private func updateLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
 
-        // Dim everything outside the selection.
-        let dim = NSBezierPath(rect: bounds)
-        if let r = selection { dim.append(NSBezierPath(rect: r)); dim.windingRule = .evenOdd }
-        NSColor.black.withAlphaComponent(0.45).setFill()
-        dim.fill()
+        let b = bounds
+        for l in [dimLayer, borderLayer, outerLayer, guidesLayer] { l.frame = b }
 
+        let dim = CGMutablePath()
+        dim.addRect(b)
+        if let r = selection { dim.addRect(r) }
+        dimLayer.path = dim
+
+        let s = pixelScale
         if let r = selection {
-            NSColor.white.setStroke()
-            let border = NSBezierPath(rect: r.insetBy(dx: -0.5, dy: -0.5))
-            border.lineWidth = 1
-            border.stroke()
-            NSColor.black.withAlphaComponent(0.6).setStroke()
-            let outer = NSBezierPath(rect: r.insetBy(dx: -1.5, dy: -1.5))
-            outer.lineWidth = 1
-            outer.setLineDash([4, 4], count: 2, phase: 0)
-            outer.stroke()
-            let s = pixelScale
-            drawLabel("\(Int((r.width * s).rounded())) × \(Int((r.height * s).rounded()))", near: r)
+            borderLayer.path = CGPath(rect: r.insetBy(dx: -0.5, dy: -0.5), transform: nil)
+            outerLayer.path = CGPath(rect: r.insetBy(dx: -1.5, dy: -1.5), transform: nil)
+            guidesLayer.path = nil
+            placeLabel("\(Int((r.width * s).rounded())) × \(Int((r.height * s).rounded()))", near: r)
         } else if let p = pointer {
-            // Full-screen crosshair guides.
-            NSColor.white.withAlphaComponent(0.55).setStroke()
-            let guides = NSBezierPath()
-            guides.move(to: NSPoint(x: 0, y: p.y.rounded() + 0.5)); guides.line(to: NSPoint(x: bounds.width, y: p.y.rounded() + 0.5))
-            guides.move(to: NSPoint(x: p.x.rounded() + 0.5, y: 0)); guides.line(to: NSPoint(x: p.x.rounded() + 0.5, y: bounds.height))
-            guides.lineWidth = 1
-            guides.setLineDash([3, 3], count: 2, phase: 0)
-            guides.stroke()
-            let s = pixelScale
-            drawLabel("\(Int((p.x * s).rounded())), \(Int(((bounds.height - p.y) * s).rounded()))",
-                      near: NSRect(origin: p, size: .zero))
+            borderLayer.path = nil
+            outerLayer.path = nil
+            let y = p.y.rounded() + 0.5, x = p.x.rounded() + 0.5
+            let guides = CGMutablePath()
+            guides.move(to: CGPoint(x: 0, y: y)); guides.addLine(to: CGPoint(x: b.width, y: y))
+            guides.move(to: CGPoint(x: x, y: 0)); guides.addLine(to: CGPoint(x: x, y: b.height))
+            guidesLayer.path = guides
+            placeLabel("\(Int((p.x * s).rounded())), \(Int(((b.height - p.y) * s).rounded()))",
+                       near: NSRect(origin: p, size: .zero))
+        } else {
+            borderLayer.path = nil
+            outerLayer.path = nil
+            guidesLayer.path = nil
+            labelLayer.isHidden = true
         }
     }
 
     /// A small dark pill with `text`, placed under the bottom-right of `r` (or inside when there's no room).
-    private func drawLabel(_ text: String, near r: NSRect) {
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.white,
-        ]
-        let str = NSAttributedString(string: text, attributes: attrs)
-        let size = str.size()
+    private func placeLabel(_ text: String, near r: NSRect) {
+        let size = (text as NSString).size(withAttributes: [.font: labelFont])
         let pad = NSSize(width: 8, height: 4)
         var box = NSRect(x: r.maxX - size.width - pad.width * 2 + (r.width == 0 ? size.width + pad.width * 2 + 12 : 0),
                          y: r.minY - size.height - pad.height * 2 - 8,
-                         width: size.width + pad.width * 2, height: size.height + pad.height * 2)
+                         width: ceil(size.width) + pad.width * 2, height: ceil(size.height) + pad.height * 2)
         if box.minY < 4 { box.origin.y = r.minY + 8 }
         if box.maxX > bounds.width - 4 { box.origin.x = bounds.width - box.width - 4 }
         if box.minX < 4 { box.origin.x = 4 }
-        NSColor.black.withAlphaComponent(0.75).setFill()
-        NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).fill()
-        str.draw(at: NSPoint(x: box.minX + pad.width, y: box.minY + pad.height))
+        labelLayer.isHidden = false
+        labelLayer.frame = box
+        labelText.frame = NSRect(x: pad.width, y: pad.height, width: ceil(size.width), height: ceil(size.height))
+        labelText.string = text
     }
 }
 
 /// Encodes a capture once, then writes it and/or copies it to the clipboard.
 enum Saver {
-    struct Shot {
+    struct Shot: @unchecked Sendable {
         let png: Data
-        let tiff: Data?
+        /// A small copy for the confirmation, so the full-display buffer can be freed right away.
+        let thumbnail: CGImage?
+        let pointSize: NSSize
 
-        func copyToClipboard() {
+        /// PNG on the clipboard; TIFF only if an app asks for it.
+        @MainActor func copyToClipboard() {
+            let item = NSPasteboardItem()
+            item.setData(png, forType: .png)
+            let provider = TIFFProvider(png: png)
+            item.setDataProvider(provider, forTypes: [.tiff])
+            TIFFProvider.current = provider
             let pb = NSPasteboard.general
             pb.clearContents()
-            pb.declareTypes([.png, .tiff], owner: nil)
-            pb.setData(png, forType: .png)
-            if let tiff { pb.setData(tiff, forType: .tiff) }
+            pb.writeObjects([item])
         }
 
         /// Writes a new PNG in the save folder and returns its location.
@@ -357,11 +467,44 @@ enum Saver {
         }
     }
 
-    static func encode(_ image: CGImage, scale: CGFloat) -> Shot? {
-        let rep = NSBitmapImageRep(cgImage: image)
-        // Point size = pixels / scale, so a Retina capture is stored at 144 dpi like macOS's own screenshots.
-        rep.size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
-        return Shot(png: png, tiff: rep.tiffRepresentation)
+    /// PNG through ImageIO, tagged 72 × scale dpi (144 dpi on Retina, like macOS's own screenshots).
+    nonisolated static func encodePNG(_ image: CGImage, scale: CGFloat) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        let dpi = 72 * scale
+        CGImageDestinationAddImage(dest, image, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
+    }
+
+    /// A downscaled copy whose longer side is at most `maxPixel`.
+    nonisolated static func thumbnail(_ image: CGImage, maxPixel: Int) -> CGImage? {
+        let f = min(1, CGFloat(maxPixel) / CGFloat(max(image.width, image.height, 1)))
+        let w = max(1, Int((CGFloat(image.width) * f).rounded())), h = max(1, Int((CGFloat(image.height) * f).rounded()))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
+    }
+}
+
+/// Builds the clipboard's TIFF only when an app pastes asking for TIFF (it's ~30 MB for a full screen).
+private final class TIFFProvider: NSObject, NSPasteboardItemDataProvider {
+    /// The pasteboard doesn't keep its provider alive, so the latest one is held here.
+    @MainActor static var current: TIFFProvider?
+    let png: Data
+
+    init(png: Data) { self.png = png }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        guard type == .tiff, let tiff = NSBitmapImageRep(data: png)?.tiffRepresentation else { return }
+        item.setData(tiff, forType: .tiff)
+    }
+
+    func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { if TIFFProvider.current === self { TIFFProvider.current = nil } } }
     }
 }
