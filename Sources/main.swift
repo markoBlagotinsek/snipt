@@ -36,16 +36,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let shortcut = Shortcut.current
         let capture = item("Capture Region", #selector(capture), on: false, key: shortcut.keyEquivalent)
-        capture.keyEquivalentModifierMask = shortcut.menuModifiers
+        capture.keyEquivalentModifierMask = shortcut.modifiers
         menu.addItem(capture)
         menu.addItem(.separator())
 
         let keys = NSMenu()
-        for s in Shortcut.allCases {
+        for (n, s) in Shortcut.presets.enumerated() {
             let i = item(s.title, #selector(setShortcut(_:)), on: s == shortcut)
-            i.representedObject = s.rawValue
+            i.tag = n
             keys.addItem(i)
         }
+        keys.addItem(.separator())
+        let isCustom = !Shortcut.presets.contains(shortcut)
+        keys.addItem(item(isCustom ? "Custom: \(shortcut.title) — Record…" : "Record Custom Shortcut…",
+                          #selector(recordShortcut), on: isCustom))
         let keysItem = NSMenuItem(title: "Shortcut: \(shortcut.title)", action: nil, keyEquivalent: "")
         keysItem.submenu = keys
         menu.addItem(keysItem)
@@ -110,9 +114,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func setShortcut(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let s = Shortcut(rawValue: raw) else { return }
-        UserDefaults.standard.set(s.rawValue, forKey: "shortcut")
-        Hotkey.shared.register(s)
+        apply(Shortcut.presets[sender.tag])
+    }
+
+    @objc private func recordShortcut() {
+        ShortcutRecorder.shared.record { [weak self] s in
+            guard let s else { Hotkey.shared.register(Shortcut.current); return }   // cancelled: keep the old one
+            self?.apply(s)
+        }
+    }
+
+    /// Switches to `s`, or keeps the old shortcut and explains if macOS won't take it.
+    private func apply(_ s: Shortcut) {
+        if Hotkey.shared.register(s) {
+            Shortcut.current = s
+        } else {
+            Hotkey.shared.register(Shortcut.current)
+            let a = NSAlert()
+            a.messageText = "\(s.title) can't be used"
+            a.informativeText = "macOS reserves it or another shortcut already uses it. Snipt keeps \(Shortcut.current.title)."
+            NSApp.activate()
+            a.runModal()
+        }
     }
 
     @objc private func openFolder() {

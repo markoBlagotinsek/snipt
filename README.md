@@ -10,7 +10,7 @@ Region screenshots for the macOS menu bar, saved the moment you let go.
 
 ## Settings (menu bar icon)
 
-- **Shortcut:** ⌘⇧S, ⌘⇧2, ⌥⇧S or ⌃⇧4.
+- **Shortcut:** ⌘⇧S, ⌘⇧2, ⌥⇧S or ⌃⇧4, or **Record Custom Shortcut…** and press any combination (⌘, ⌥ or ⌃ with a key, or a function key on its own).
 - **Save to:** by default the same folder as macOS's own screenshots (⌘⇧5 → Options → Save to), read at each capture, or `~/Pictures/Screenshots` if macOS has none set. The folder is created if missing. You can also choose any folder.
 - **File Name:** a few date-and-time presets or your own pattern (`'Shot' yyyy-MM-dd HH.mm.ss`).
 - **Copy to Clipboard**, **Show Confirmation**, **Launch at Login** (on by default).
