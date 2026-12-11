@@ -15,6 +15,14 @@ Region screenshots for the macOS menu bar, saved the moment you let go.
 - **File Name:** a few date-and-time presets or your own pattern (`'Shot' yyyy-MM-dd HH.mm.ss`).
 - **Copy to Clipboard**, **Show Confirmation**, **Launch at Login** (on by default).
 
+## Install
+
+Open `Snipt.dmg` and drag **Snipt** onto the **Applications** folder in the window that appears, then open it from Applications. If you open it from anywhere else, Snipt offers to move itself to Applications first, because macOS keeps its permissions only for that copy.
+
+The app is signed with a local, self-signed identity, not an Apple Developer ID, so on another Mac the first launch needs right-click → **Open**.
+
+Or build it from source with `./build.sh --install` (see below).
+
 ## Build
 
 Needs the Xcode Command Line Tools (no Xcode). macOS 14 or later, Apple silicon.
@@ -22,6 +30,7 @@ Needs the Xcode Command Line Tools (no Xcode). macOS 14 or later, Apple silicon.
 ```bash
 ./build.sh            # builds build/Snipt.app
 ./build.sh --install  # also copies it to /Applications and launches it
+./build.sh --dmg      # also makes build/Snipt.dmg, the drag-to-Applications installer
 ```
 
 Grant **Screen Recording** in System Settings → Privacy & Security, then choose **Restart Snipt** from the menu. If Snipt isn't in the list, **Grant Screen Recording…** in the menu opens the settings page and a Finder window with the app selected, so you can drag it in. The shortcut itself needs no Accessibility permission.
