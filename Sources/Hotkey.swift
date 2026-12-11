@@ -43,10 +43,25 @@ struct Shortcut: Equatable {
         return UInt32(m)
     }
 
-    /// For showing the shortcut next to a menu item; empty for keys a menu can't display.
+    /// For showing the shortcut next to a menu item (F-keys and arrows included).
     var keyEquivalent: String {
-        keyName.count == 1 ? keyName.lowercased() : ""
+        if let special = Self.menuKeys[Int(keyCode)] { return String(Character(UnicodeScalar(special)!)) }
+        return keyName.count == 1 ? keyName.lowercased() : ""
     }
+
+    private static let menuKeys: [Int: Int] = {
+        var m: [Int: Int] = [
+            kVK_LeftArrow: NSLeftArrowFunctionKey, kVK_RightArrow: NSRightArrowFunctionKey,
+            kVK_UpArrow: NSUpArrowFunctionKey, kVK_DownArrow: NSDownArrowFunctionKey,
+            kVK_Home: NSHomeFunctionKey, kVK_End: NSEndFunctionKey,
+            kVK_PageUp: NSPageUpFunctionKey, kVK_PageDown: NSPageDownFunctionKey,
+            kVK_ForwardDelete: NSDeleteFunctionKey, kVK_Delete: 0x08, kVK_Return: 0x0D, kVK_Tab: 0x09, kVK_Space: 0x20,
+        ]
+        let fKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                     kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+        for (i, code) in fKeys.enumerated() { m[code] = NSF1FunctionKey + i }
+        return m
+    }()
 
     // MARK: stored setting
 
@@ -70,17 +85,21 @@ struct Shortcut: Equatable {
 
     static let relevantModifiers: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
 
-    /// The shortcut for a key press, or nil if it can't be a global shortcut
-    /// (letters, digits and the like need ⌘, ⌥ or ⌃; function keys may stand alone).
-    init?(event: NSEvent) {
-        let mods = event.modifierFlags.intersection(Self.relevantModifiers)
+    /// The shortcut for a key press, or why it can't be one. Function keys may stand alone; other
+    /// keys need ⌃, or two modifiers, so a shortcut never takes over ⌘C, ⌘V, ⌘Q… or ⌥-typed characters.
+    static func from(_ event: NSEvent) -> (shortcut: Shortcut?, problem: String?) {
+        let mods = event.modifierFlags.intersection(relevantModifiers)
         let code = Int(event.keyCode)
-        let name = Self.specialKeyNames[code]
-            ?? (event.charactersIgnoringModifiers ?? "").uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return nil }
-        let isFunctionKey = Self.functionKeys.contains(code)
-        guard isFunctionKey || !mods.intersection([.command, .option, .control]).isEmpty else { return nil }
-        self.init(keyCode: UInt32(code), modifiers: mods, keyName: name)
+        // The key's own name, without Shift or Option applied (so ⌘⇧2 shows as 2, not @).
+        let name = specialKeyNames[code]
+            ?? (event.characters(byApplyingModifiers: []) ?? "").uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return (nil, "That key can't be used") }
+        if !functionKeys.contains(code) {
+            if mods.intersection([.command, .option, .control]).isEmpty { return (nil, "Add ⌘, ⌥ or ⌃") }
+            if mods == .command { return (nil, "Apps use ⌘\(name) — add ⇧, ⌥ or ⌃") }
+            if mods == .option { return (nil, "⌥\(name) types a character — add ⇧, ⌘ or ⌃") }
+        }
+        return (Shortcut(keyCode: UInt32(code), modifiers: mods, keyName: name), nil)
     }
 
     private static let functionKeys: Set<Int> = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8,
@@ -149,7 +168,7 @@ final class ShortcutRecorder: NSObject, NSWindowDelegate {
         self.onDone = onDone
         Hotkey.shared.unregister()   // so pressing the current shortcut records it instead of capturing
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 130),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 196),
                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Snipt Shortcut"
         w.isReleasedWhenClosed = false
@@ -159,21 +178,40 @@ final class ShortcutRecorder: NSObject, NSWindowDelegate {
         let prompt = NSTextField(labelWithString: "Press the new shortcut")
         prompt.font = .systemFont(ofSize: 13, weight: .semibold)
         prompt.alignment = .center
-        prompt.frame = NSRect(x: 10, y: 92, width: 320, height: 18)
 
         label = NSTextField(labelWithString: Shortcut.current.title)
         label.font = .monospacedSystemFont(ofSize: 22, weight: .medium)
         label.alignment = .center
         label.textColor = .secondaryLabelColor
-        label.frame = NSRect(x: 10, y: 52, width: 320, height: 30)
+        label.setAccessibilityLabel("Current shortcut")
 
-        let hint = NSTextField(labelWithString: "Use ⌘, ⌥ or ⌃ with a key, or a function key. Esc cancels.")
+        let hint = NSTextField(wrappingLabelWithString:
+            "Use ⌃, or two of ⌘ ⌥ ⇧ ⌃, with a key, or a function key on its own. Combinations macOS keeps for itself, like ⌘Space, can't be recorded.")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         hint.alignment = .center
-        hint.frame = NSRect(x: 10, y: 18, width: 320, height: 16)
 
-        [prompt, label, hint].forEach { w.contentView?.addSubview($0) }
+        let reset = NSButton(title: "Use \(Shortcut.presets[0].title)", target: self, action: #selector(useDefault))
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelRecording))
+
+        let buttons = NSStackView(views: [reset, cancel])
+        buttons.spacing = 12
+        let stack = NSStackView(views: [prompt, label, hint, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        hint.preferredMaxLayoutWidth = 340
+        w.contentView?.addSubview(stack)
+        if let cv = w.contentView {
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
+                stack.topAnchor.constraint(equalTo: cv.topAnchor),
+                stack.bottomAnchor.constraint(equalTo: cv.bottomAnchor),
+            ])
+        }
         w.center()
         window = w
 
@@ -181,17 +219,32 @@ final class ShortcutRecorder: NSObject, NSWindowDelegate {
             guard let self, event.window === self.window else { return event }
             if event.keyCode == UInt16(kVK_Escape) && event.modifierFlags.intersection(Shortcut.relevantModifiers).isEmpty {
                 self.finish(nil)
-            } else if let s = Shortcut(event: event) {
+                return nil
+            }
+            // Tab moves between the buttons; Return/Space press the focused one (no modifier held).
+            if [kVK_Return, kVK_Space, kVK_Tab].contains(Int(event.keyCode))
+                && event.modifierFlags.intersection(Shortcut.relevantModifiers).isEmpty {
+                return event
+            }
+            let result = Shortcut.from(event)
+            if let s = result.shortcut {
                 self.finish(s)
-            } else {
-                self.label.stringValue = "Add ⌘, ⌥ or ⌃"
+            } else if let problem = result.problem {
+                self.label.stringValue = problem
+                NSAccessibility.post(element: self.label as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: problem,
+                                                .priority: NSAccessibilityPriorityLevel.high.rawValue])
                 NSSound.beep()
             }
             return nil
         }
         NSApp.activate()
         w.makeKeyAndOrderFront(nil)
+        w.makeFirstResponder(nil)
     }
+
+    @objc private func useDefault() { finish(Shortcut.presets[0]) }
+    @objc private func cancelRecording() { finish(nil) }
 
     private func finish(_ result: Shortcut?) {
         if let monitor { NSEvent.removeMonitor(monitor) }

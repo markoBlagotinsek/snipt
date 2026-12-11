@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard AppMover.ensureInApplications() else { return }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = AppIcon.menuBarImage()
+        statusItem.button?.setAccessibilityLabel("Snipt")
+        statusItem.button?.toolTip = "Snipt"
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -54,10 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.tag = n
             keys.addItem(i)
         }
+        if !Shortcut.presets.contains(shortcut) {
+            keys.addItem(item("\(shortcut.title) (custom)", #selector(keepCurrent), on: true))
+        }
         keys.addItem(.separator())
-        let isCustom = !Shortcut.presets.contains(shortcut)
-        keys.addItem(item(isCustom ? "Custom: \(shortcut.title) — Record…" : "Record Custom Shortcut…",
-                          #selector(recordShortcut), on: isCustom))
+        keys.addItem(item("Record Custom Shortcut…", #selector(recordShortcut), on: false))
         let keysItem = NSMenuItem(title: "Shortcut: \(shortcut.title)", action: nil, keyEquivalent: "")
         keysItem.submenu = keys
         menu.addItem(keysItem)
@@ -71,8 +74,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         folder.addItem(.separator())
         folder.addItem(item(Settings.systemFolder != nil ? "Same as macOS Screenshots" : "Pictures/Screenshots (default)",
                             #selector(resetFolder), on: Settings.usesDefaultFolder))
-        folder.addItem(item(Settings.usesDefaultFolder ? "Choose…" : "Chosen: \(Settings.saveFolder.lastPathComponent) — Choose…",
-                            #selector(chooseFolder), on: !Settings.usesDefaultFolder))
+        if !Settings.usesDefaultFolder {
+            folder.addItem(item(Settings.saveFolder.lastPathComponent, #selector(keepCurrent), on: true))
+        }
+        folder.addItem(.separator())
+        folder.addItem(item("Choose Folder…", #selector(chooseFolder), on: false))
         let folderItem = NSMenuItem(title: "Save to: \(Settings.saveFolder.lastPathComponent)", action: nil, keyEquivalent: "")
         folderItem.submenu = folder
         menu.addItem(folderItem)
@@ -80,14 +86,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let names = NSMenu()
         let current = Settings.namePattern
         var isPreset = false
-        for p in Settings.namePatterns {
-            let i = item(Settings.fileName(p.format) + ".png", #selector(setPattern(_:)), on: p.format == current)
-            i.representedObject = p.format
+        for format in Settings.namePatterns {
+            let i = item(Settings.fileName(format) + ".png", #selector(setPattern(_:)), on: format == current)
+            i.representedObject = format
             names.addItem(i)
-            if p.format == current { isPreset = true }
+            if format == current { isPreset = true }
+        }
+        if !isPreset {
+            names.addItem(item("\(Settings.fileName(current)).png (custom)", #selector(keepCurrent), on: true))
         }
         names.addItem(.separator())
-        names.addItem(item(isPreset ? "Custom…" : "Custom: \(Settings.fileName(current)).png…", #selector(customPattern), on: !isPreset))
+        names.addItem(item("Custom Pattern…", #selector(customPattern), on: false))
         let namesItem = NSMenuItem(title: "File Name", action: nil, keyEquivalent: "")
         namesItem.submenu = names
         menu.addItem(namesItem)
@@ -121,6 +130,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { Capturer.shared.start() }
     }
 
+    /// The ticked "custom" items: already in use, so choosing them changes nothing.
+    @objc private func keepCurrent() {}
+
     @objc private func setShortcut(_ sender: NSMenuItem) {
         apply(Shortcut.presets[sender.tag])
     }
@@ -140,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Hotkey.shared.register(Shortcut.current)
             let a = NSAlert()
             a.messageText = "\(s.title) can't be used"
-            a.informativeText = "macOS reserves it or another shortcut already uses it. Snipt keeps \(Shortcut.current.title)."
+            a.informativeText = "macOS won't let Snipt use it. Snipt keeps \(Shortcut.current.title)."
             NSApp.activate()
             a.runModal()
         }
@@ -165,9 +177,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let a = NSAlert()
         a.messageText = "File name pattern"
         a.informativeText = "Date and time codes: yyyy year, MM month, dd day, HH hour, mm minute, ss second. Put plain words in single quotes, e.g. 'Shot' yyyy-MM-dd HH.mm.ss"
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        field.stringValue = Settings.namePattern
-        a.accessoryView = field
+        let field = NSTextField(string: Settings.namePattern)
+        let preview = NSTextField(labelWithString: "")
+        preview.textColor = .secondaryLabelColor
+        preview.lineBreakMode = .byTruncatingMiddle
+        let previewer = PatternPreview(label: preview)
+        field.delegate = previewer
+        previewer.update(field.stringValue)
+        let stack = NSStackView(views: [field, preview])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 48)
+        field.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        preview.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        a.accessoryView = stack
         a.addButton(withTitle: "Save")
         a.addButton(withTitle: "Cancel")
         NSApp.activate()
@@ -176,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let v = field.stringValue.trimmingCharacters(in: .whitespaces)
             if !v.isEmpty { Settings.namePattern = v }
         }
+        _ = previewer   // the field's delegate is weak: keep it alive until the alert closes
     }
 
     @objc private func toggleClipboard() { Settings.copyToClipboard.toggle() }
@@ -201,6 +226,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.terminate(nil)
     }
     @objc private func quit() { NSApp.terminate(nil) }
+}
+
+/// Shows the file name a pattern produces, live while it's typed.
+@MainActor
+final class PatternPreview: NSObject, NSTextFieldDelegate {
+    let label: NSTextField
+    init(label: NSTextField) { self.label = label }
+
+    func update(_ pattern: String) {
+        let p = pattern.trimmingCharacters(in: .whitespaces)
+        label.stringValue = p.isEmpty ? "Example: —" : "Example: \(Settings.fileName(p)).png"
+    }
+
+    func controlTextDidChange(_ note: Notification) {
+        if let field = note.object as? NSTextField { update(field.stringValue) }
+    }
 }
 
 // Build-time helper: `Snipt --render-icon <dir>` writes the PNGs for AppIcon.iconset.

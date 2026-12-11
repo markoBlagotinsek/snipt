@@ -28,12 +28,19 @@ final class Toast {
         p.isReleasedWhenClosed = false
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        // Always the dark HUD look, so the text contrasts the same in light and dark mode.
+        p.appearance = NSAppearance(named: .darkAqua)
 
         let view = ToastView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         view.onClick = { [weak self] in
             NSWorkspace.shared.activateFileViewerSelecting([url])
             self?.hide()
         }
+        // Stay while the pointer is on it; leave a moment after it moves away.
+        view.onHover = { [weak self] inside in
+            if inside { self?.hideWork?.cancel() } else { self?.scheduleHide(after: 1.5) }
+        }
+        view.setAccessibilityLabel("Screenshot saved as \(url.deletingPathExtension().lastPathComponent). Show in Finder")
         let iv = NSImageView(frame: NSRect(x: (width - thumb.width) / 2, y: height - pad - thumb.height,
                                            width: thumb.width, height: thumb.height))
         iv.image = NSImage(cgImage: thumbnail, size: thumb)
@@ -65,9 +72,17 @@ final class Toast {
         NSAnimationContext.runAnimationGroup { $0.duration = 0.15; p.animator().alphaValue = 1 }
         panel = p
 
+        NSAccessibility.post(element: view, notification: .announcementRequested,
+                             userInfo: [.announcement: Settings.copyToClipboard ? "Screenshot saved and copied" : "Screenshot saved",
+                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        scheduleHide(after: 4)
+    }
+
+    private func scheduleHide(after seconds: TimeInterval) {
+        hideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.hide() } }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     func hide() {
@@ -80,6 +95,7 @@ final class Toast {
 
 private final class ToastView: NSVisualEffectView {
     var onClick: (() -> Void)?
+    var onHover: ((Bool) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -89,8 +105,16 @@ private final class ToastView: NSVisualEffectView {
         wantsLayer = true
         layer?.cornerRadius = 10
         layer?.masksToBounds = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseExited(with event: NSEvent) { onHover?(false) }
+    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }

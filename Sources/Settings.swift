@@ -2,17 +2,18 @@ import AppKit
 
 /// User settings, stored in UserDefaults.
 enum Settings {
-    static let namePatterns: [(title: String, format: String)] = [
-        ("Snipt 2026-12-11 at 14.05.09", "'Snipt' yyyy-MM-dd 'at' HH.mm.ss"),
-        ("2026-12-11_14-05-09", "yyyy-MM-dd_HH-mm-ss"),
-        ("Screenshot 20261211-140509", "'Screenshot' yyyyMMdd-HHmmss"),
+    /// Preset file name patterns (DateFormatter syntax); the menu shows what each one produces.
+    static let namePatterns = [
+        "'Snipt' yyyy-MM-dd 'at' HH.mm.ss",
+        "yyyy-MM-dd_HH-mm-ss",
+        "'Screenshot' yyyyMMdd-HHmmss",
     ]
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
             "copyToClipboard": true,
             "showToast": true,
-            "namePattern": namePatterns[0].format,
+            "namePattern": namePatterns[0],
         ])
     }
 
@@ -53,7 +54,7 @@ enum Settings {
     }
 
     static var namePattern: String {
-        get { UserDefaults.standard.string(forKey: "namePattern") ?? namePatterns[0].format }
+        get { UserDefaults.standard.string(forKey: "namePattern") ?? namePatterns[0] }
         set { UserDefaults.standard.set(newValue, forKey: "namePattern") }
     }
 
