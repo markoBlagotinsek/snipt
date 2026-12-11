@@ -7,7 +7,7 @@ APP=build/Snipt.app
 # macOS ties the Screen Recording permission to this ID + the signing certificate below.
 BUNDLE_ID="${BUNDLE_ID:-local.Snipt}"
 SIGNING_NAME="${SIGNING_NAME:-Local App Signing}"
-VERSION="${VERSION:-0.9.1}"   # shown in Finder's Get Info and at the top of the menu
+VERSION="${VERSION:-0.9.2}"   # shown in Finder's Get Info and at the top of the menu
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
