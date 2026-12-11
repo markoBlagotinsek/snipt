@@ -1,0 +1,60 @@
+#!/bin/bash
+# Builds Snipt.app next to this script. Usage: ./build.sh [--install]
+set -euo pipefail
+cd "$(dirname "$0")"
+
+APP=build/Snipt.app
+# macOS ties the Screen Recording permission to this ID + the signing certificate below.
+BUNDLE_ID="${BUNDLE_ID:-local.Snipt}"
+SIGNING_NAME="${SIGNING_NAME:-Local App Signing}"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
+  -framework AppKit -framework ScreenCaptureKit -framework ServiceManagement -framework Carbon \
+  Sources/*.swift -o "$APP/Contents/MacOS/Snipt"
+
+# App icon (Lucide crop), rendered by the binary itself.
+ICONSET=build/AppIcon.iconset
+rm -rf "$ICONSET" && mkdir -p "$ICONSET"
+"$APP/Contents/MacOS/Snipt" --render-icon "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
+  <key>CFBundleName</key><string>Snipt</string>
+  <key>CFBundleDisplayName</key><string>Snipt</string>
+  <key>CFBundleExecutable</key><string>Snipt</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+
+# Sign with the local self-signed identity when it exists: a stable signature means macOS keeps the
+# the Screen Recording permission across rebuilds. Falls back to ad-hoc signing.
+IDENTITY=$(security find-identity -p codesigning | awk -v n="\"$SIGNING_NAME\"" 'index($0, n) {print $2; exit}')
+if [[ -n "$IDENTITY" ]]; then
+  codesign --force --deep --sign "$IDENTITY" "$APP"
+else
+  echo "warning: '$SIGNING_NAME' identity not found; ad-hoc signing (permissions reset on each rebuild)"
+  codesign --force --deep --sign - "$APP"
+fi
+echo "Built $APP"
+
+if [[ "${1:-}" == "--install" ]]; then
+  pkill -x Snipt || true
+  rm -rf /Applications/Snipt.app
+  cp -R "$APP" /Applications/
+  # macOS should know only the installed copy, or permissions can attach to the build copy
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" 2>/dev/null || true
+  open /Applications/Snipt.app
+  echo "Installed to /Applications and launched"
+fi

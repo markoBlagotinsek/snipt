@@ -1,0 +1,33 @@
+# Snipt
+
+Region screenshots for the macOS menu bar, saved the moment you let go.
+
+- Press **⌘⇧S** (or pick **Capture Region** from the menu bar icon). The screen freezes and dims.
+- Drag a rectangle; a crosshair and a live pixel-size readout follow the pointer. **Esc** or right-click cancels.
+- On mouse-up the region is saved as a PNG and copied to the clipboard. No Save button, no extra click.
+- A small preview appears in the corner for a few seconds; click it to show the file in Finder.
+- Works on every display, Retina and non-Retina mixed. Captures are full native resolution (Retina files are tagged 144 dpi, like macOS's own screenshots).
+
+## Settings (menu bar icon)
+
+- **Shortcut:** ⌘⇧S, ⌘⇧2, ⌥⇧S or ⌃⇧4.
+- **Save to:** defaults to `~/Pictures/Screenshots` (created if missing); choose any folder.
+- **File Name:** a few date-and-time presets or your own pattern (`'Shot' yyyy-MM-dd HH.mm.ss`).
+- **Copy to Clipboard**, **Show Confirmation**, **Launch at Login** (on by default).
+
+## Build
+
+Needs the Xcode Command Line Tools (no Xcode). macOS 14 or later, Apple silicon.
+
+```bash
+./build.sh            # builds build/Snipt.app
+./build.sh --install  # also copies it to /Applications and launches it
+```
+
+Grant **Screen Recording** in System Settings → Privacy & Security, then choose **Restart Snipt** from the menu. If Snipt isn't in the list, **Grant Screen Recording…** in the menu opens the settings page and a Finder window with the app selected, so you can drag it in. The shortcut itself needs no Accessibility permission.
+
+`build.sh` signs with a code-signing identity named "Local App Signing" if your keychain has one, so permissions survive rebuilds; otherwise it signs ad hoc and macOS asks again after each build. Set `SIGNING_NAME` to use another identity.
+
+## Credits
+
+Menu bar and app icons from [Lucide](https://lucide.dev) "crop" (ISC license).

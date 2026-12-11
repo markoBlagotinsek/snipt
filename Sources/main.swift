@@ -1,0 +1,213 @@
+import AppKit
+import ServiceManagement
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem!
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = AppIcon.menuBarImage()
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        Hotkey.shared.onPress = { Capturer.shared.start() }
+        Hotkey.shared.register(Shortcut.current)
+
+        // Ask for Screen Recording once per launch; the menu offers a way to grant it later.
+        if !Permission.hasScreenAccess { CGRequestScreenCaptureAccess() }
+
+        // Launch at login is on by default: register once on first run; the menu toggle can turn it off.
+        if !UserDefaults.standard.bool(forKey: "didSetupLoginItem.Snipt") {
+            do {
+                try? SMAppService.mainApp.unregister()
+                try SMAppService.mainApp.register()
+                UserDefaults.standard.set(true, forKey: "didSetupLoginItem.Snipt")
+            } catch {
+                NSLog("Snipt: couldn't register login item: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let shortcut = Shortcut.current
+        let capture = item("Capture Region", #selector(capture), on: false, key: shortcut.keyEquivalent)
+        capture.keyEquivalentModifierMask = shortcut.menuModifiers
+        menu.addItem(capture)
+        menu.addItem(.separator())
+
+        let keys = NSMenu()
+        for s in Shortcut.allCases {
+            let i = item(s.title, #selector(setShortcut(_:)), on: s == shortcut)
+            i.representedObject = s.rawValue
+            keys.addItem(i)
+        }
+        let keysItem = NSMenuItem(title: "Shortcut: \(shortcut.title)", action: nil, keyEquivalent: "")
+        keysItem.submenu = keys
+        menu.addItem(keysItem)
+
+        let folder = NSMenu()
+        let path = NSMenuItem(title: (Settings.saveFolder.path as NSString).abbreviatingWithTildeInPath, action: nil, keyEquivalent: "")
+        path.isEnabled = false
+        folder.addItem(path)
+        folder.addItem(.separator())
+        folder.addItem(item("Open in Finder", #selector(openFolder), on: false))
+        folder.addItem(item("Choose…", #selector(chooseFolder), on: false))
+        if Settings.saveFolder.standardizedFileURL != Settings.defaultFolder.standardizedFileURL {
+            folder.addItem(item("Use Pictures/Screenshots", #selector(resetFolder), on: false))
+        }
+        let folderItem = NSMenuItem(title: "Save to: \(Settings.saveFolder.lastPathComponent)", action: nil, keyEquivalent: "")
+        folderItem.submenu = folder
+        menu.addItem(folderItem)
+
+        let names = NSMenu()
+        let current = Settings.namePattern
+        var isPreset = false
+        for p in Settings.namePatterns {
+            let i = item(Settings.fileName(p.format) + ".png", #selector(setPattern(_:)), on: p.format == current)
+            i.representedObject = p.format
+            names.addItem(i)
+            if p.format == current { isPreset = true }
+        }
+        names.addItem(.separator())
+        names.addItem(item(isPreset ? "Custom…" : "Custom: \(Settings.fileName(current)).png…", #selector(customPattern), on: !isPreset))
+        let namesItem = NSMenuItem(title: "File Name", action: nil, keyEquivalent: "")
+        namesItem.submenu = names
+        menu.addItem(namesItem)
+
+        menu.addItem(.separator())
+        menu.addItem(item("Copy to Clipboard", #selector(toggleClipboard), on: Settings.copyToClipboard))
+        menu.addItem(item("Show Confirmation", #selector(toggleToast), on: Settings.showToast))
+        menu.addItem(item("Launch at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled))
+        menu.addItem(.separator())
+
+        if !Permission.hasScreenAccess {
+            menu.addItem(item("Grant Screen Recording…", #selector(openScreen), on: false))
+            let hint = NSMenuItem(title: "Drag Snipt from the Finder window into the list, then switch it on", action: nil, keyEquivalent: "")
+            hint.isEnabled = false
+            menu.addItem(hint)
+            menu.addItem(item("Restart Snipt (after granting permission)", #selector(restart), on: false))
+            menu.addItem(.separator())
+        }
+        menu.addItem(item("Quit Snipt", #selector(quit), on: false, key: "q"))
+    }
+
+    private func item(_ title: String, _ sel: Selector, on: Bool, key: String = "") -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: sel, keyEquivalent: key)
+        i.target = self
+        i.state = on ? .on : .off
+        return i
+    }
+
+    @objc private func capture() {
+        // Let the menu close before the screen is frozen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { Capturer.shared.start() }
+    }
+
+    @objc private func setShortcut(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let s = Shortcut(rawValue: raw) else { return }
+        UserDefaults.standard.set(s.rawValue, forKey: "shortcut")
+        Hotkey.shared.register(s)
+    }
+
+    @objc private func openFolder() {
+        try? FileManager.default.createDirectory(at: Settings.saveFolder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(Settings.saveFolder)
+    }
+
+    @objc private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        panel.directoryURL = Settings.saveFolder
+        NSApp.activate()
+        if panel.runModal() == .OK, let url = panel.url { Settings.saveFolder = url }
+    }
+
+    @objc private func resetFolder() { UserDefaults.standard.removeObject(forKey: "saveFolder") }
+
+    @objc private func setPattern(_ sender: NSMenuItem) {
+        if let f = sender.representedObject as? String { Settings.namePattern = f }
+    }
+
+    @objc private func customPattern() {
+        let a = NSAlert()
+        a.messageText = "File name pattern"
+        a.informativeText = "Date and time codes: yyyy year, MM month, dd day, HH hour, mm minute, ss second. Put plain words in single quotes, e.g. 'Shot' yyyy-MM-dd HH.mm.ss"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = Settings.namePattern
+        a.accessoryView = field
+        a.addButton(withTitle: "Save")
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        a.window.initialFirstResponder = field
+        if a.runModal() == .alertFirstButtonReturn {
+            let v = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if !v.isEmpty { Settings.namePattern = v }
+        }
+    }
+
+    @objc private func toggleClipboard() { Settings.copyToClipboard.toggle() }
+    @objc private func toggleToast() { Settings.showToast.toggle() }
+
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+            else { try SMAppService.mainApp.register() }
+        } catch {
+            let a = NSAlert(); a.messageText = "Couldn't change login item"; a.informativeText = error.localizedDescription; a.runModal()
+        }
+    }
+
+    @objc private func openScreen() { Permission.openScreenRecordingSettings() }
+
+    @objc private func restart() {
+        let path = Bundle.main.bundlePath
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 0.5; open \"\(path)\""]
+        try? task.run()
+        NSApp.terminate(nil)
+    }
+    @objc private func quit() { NSApp.terminate(nil) }
+}
+
+// Build-time helper: `Snipt --render-icon <dir>` writes the PNGs for AppIcon.iconset.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--render-icon" {
+    let dir = URL(fileURLWithPath: CommandLine.arguments[2])
+    for base in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let name = scale == 1 ? "icon_\(base)x\(base).png" : "icon_\(base)x\(base)@2x.png"
+            try? AppIcon.renderAppIcon(px: base * scale)?.write(to: dir.appendingPathComponent(name))
+        }
+    }
+    exit(0)
+}
+
+// Maintenance helper: `Snipt --unregister-login-item` removes this app's login item and exits.
+if CommandLine.arguments.contains("--unregister-login-item") {
+    do { try SMAppService.mainApp.unregister(); print("login item removed") }
+    catch { print("unregister failed: \(error.localizedDescription)") }
+    exit(0)
+}
+
+// Only one copy runs at a time (e.g. login item firing while one is already open).
+if let me = Bundle.main.bundleIdentifier,
+   NSRunningApplication.runningApplications(withBundleIdentifier: me)
+       .contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
+    exit(0)
+}
+
+Settings.registerDefaults()
+
+let app = NSApplication.shared
+let delegate = MainActor.assumeIsolated { AppDelegate() }
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
