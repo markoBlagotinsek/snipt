@@ -16,10 +16,21 @@ enum Settings {
         ])
     }
 
+    /// The folder macOS's own screenshots go to (⌘⇧5 → Options → Save to), read live.
+    static var systemFolder: URL? {
+        guard let p = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location"), !p.isEmpty
+        else { return nil }
+        return URL(fileURLWithPath: (p as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    /// Used when no folder was chosen: the macOS screenshot folder, else ~/Pictures/Screenshots.
     static var defaultFolder: URL {
-        FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
+        systemFolder ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Screenshots", isDirectory: true)
     }
+
+    /// True while Snipt follows the default (no folder chosen in the menu).
+    static var usesDefaultFolder: Bool { UserDefaults.standard.string(forKey: "saveFolder") == nil }
 
     static var saveFolder: URL {
         get {

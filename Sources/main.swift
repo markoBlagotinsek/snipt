@@ -56,10 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         folder.addItem(path)
         folder.addItem(.separator())
         folder.addItem(item("Open in Finder", #selector(openFolder), on: false))
-        folder.addItem(item("Choose…", #selector(chooseFolder), on: false))
-        if Settings.saveFolder.standardizedFileURL != Settings.defaultFolder.standardizedFileURL {
-            folder.addItem(item("Use Pictures/Screenshots", #selector(resetFolder), on: false))
-        }
+        folder.addItem(.separator())
+        folder.addItem(item(Settings.systemFolder != nil ? "Same as macOS Screenshots" : "Pictures/Screenshots (default)",
+                            #selector(resetFolder), on: Settings.usesDefaultFolder))
+        folder.addItem(item(Settings.usesDefaultFolder ? "Choose…" : "Chosen: \(Settings.saveFolder.lastPathComponent) — Choose…",
+                            #selector(chooseFolder), on: !Settings.usesDefaultFolder))
         let folderItem = NSMenuItem(title: "Save to: \(Settings.saveFolder.lastPathComponent)", action: nil, keyEquivalent: "")
         folderItem.submenu = folder
         menu.addItem(folderItem)
