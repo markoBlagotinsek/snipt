@@ -10,7 +10,6 @@ final class Capturer {
     private var overlays: [OverlayWindow] = []
     private var keyMonitor: Any?
     private var busy = false
-    private var previousApp: NSRunningApplication?
 
     var isActive: Bool { busy || !overlays.isEmpty }
 
@@ -19,7 +18,6 @@ final class Capturer {
         // Never touch ScreenCaptureKit without permission: each call would show the system pop-up again.
         guard Permission.hasScreenAccess else { askForPermission(); return }
         busy = true
-        previousApp = NSWorkspace.shared.frontmostApplication
         Task { @MainActor in
             let shots = await Self.captureScreens()
             busy = false
@@ -68,8 +66,17 @@ final class Capturer {
             w.selectionView.onCancel = { [weak self] in self?.cancel() }
             overlays.append(w)
         }
-        NSApp.activate()
-        for w in overlays { w.orderFrontRegardless() }
+        // The overlays take the keyboard without making Snipt the active app, so the app you're in
+        // keeps focus: no menu bar or title bar redraw when a capture starts or ends.
+        for w in overlays {
+            w.alphaValue = 0
+            w.orderFrontRegardless()
+        }
+        // Fade the dimming in instead of switching it on in one frame.
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.12
+            for w in overlays { w.animator().alphaValue = 1 }
+        }
         // Keyboard goes to the overlay under the pointer.
         let mouse = NSEvent.mouseLocation
         (overlays.first { $0.frame.contains(mouse) } ?? overlays.first)?.makeKey()
@@ -84,11 +91,16 @@ final class Capturer {
     private func close() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
-        for w in overlays { w.orderOut(nil) }
+        let closing = overlays
         overlays.removeAll()
         NSCursor.arrow.set()
-        previousApp?.activate()
-        previousApp = nil
+        // Fade out quickly; the frozen picture matches the live screen, so only the dimming lifts.
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.08
+            for w in closing { w.animator().alphaValue = 0 }
+        }, completionHandler: {
+            for w in closing { w.orderOut(nil) }
+        })
     }
 
     func cancel() { close() }
@@ -118,26 +130,29 @@ final class Capturer {
     }
 }
 
-/// Borderless window covering one display, showing its frozen picture.
-final class OverlayWindow: NSWindow {
+/// Borderless panel covering one display, showing its frozen picture. It is non-activating:
+/// it receives keys (Esc) while the app you were using stays frontmost.
+final class OverlayWindow: NSPanel {
     let selectionView: SelectionView
 
     init(screen: NSScreen, image: CGImage) {
         selectionView = SelectionView(image: image)
-        super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
         setFrame(screen.frame, display: false)
         level = .screenSaver
         isOpaque = true
         backgroundColor = .black
         hasShadow = false
         isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = false
         acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         contentView = selectionView
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
 }
 
 /// Draws the frozen screen dimmed, a crosshair, the selection in full brightness and its size.
