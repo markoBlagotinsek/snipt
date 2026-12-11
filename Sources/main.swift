@@ -35,6 +35,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let header = NSMenuItem(title: "Snipt \(version)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(.separator())
         let shortcut = Shortcut.current
         let capture = item("Capture Region", #selector(capture), on: false, key: shortcut.keyEquivalent)
         capture.keyEquivalentModifierMask = shortcut.modifiers

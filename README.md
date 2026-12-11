@@ -17,9 +17,9 @@ Region screenshots for the macOS menu bar, saved the moment you let go.
 
 ## Install
 
-Open `Snipt.dmg` and drag **Snipt** onto the **Applications** folder in the window that appears, then open it from Applications. If you open it from anywhere else, Snipt offers to move itself to Applications first, because macOS keeps its permissions only for that copy.
+Download `Snipt.dmg` from the [latest release](https://github.com/markoBlagotinsek/snipt/releases/latest), open it and drag **Snipt** onto the **Applications** folder in the window that appears, then open it from Applications. If you open it from anywhere else, Snipt offers to move itself to Applications first, because macOS keeps its permissions only for that copy.
 
-The app is signed with a local, self-signed identity, not an Apple Developer ID, so on another Mac the first launch needs right-click → **Open**.
+Snipt is signed with a local, self-signed identity, not an Apple Developer ID, so macOS blocks its first launch on another Mac. Go to System Settings → Privacy & Security and click **Open Anyway** next to the message about Snipt. It runs on Apple silicon Macs with macOS 14 or later.
 
 Or build it from source with `./build.sh --install` (see below).
 
