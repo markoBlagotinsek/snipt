@@ -2,7 +2,7 @@
 
 Region screenshots for the macOS menu bar, saved the moment you let go.
 
-**[⬇ Download Snipt for macOS](https://github.com/markoBlagotinsek/snipt/releases/latest/download/Snipt.dmg)** · Apple silicon, macOS 14 or later · [all releases](https://github.com/markoBlagotinsek/snipt/releases)
+**[⬇ Download Snipt for macOS](https://github.com/markoBlagotinsek/snipt/releases/latest/download/Snipt.dmg)** · Apple silicon, macOS 14 or later · [all releases](https://github.com/markoBlagotinsek/snipt/releases) · [all three apps](https://markoblagotinsek.github.io/apps/)
 
 - Press **⌘⇧S** (or pick **Capture Region** from the menu bar icon). The screen freezes and dims.
 - Drag a rectangle; a crosshair and a live pixel-size readout follow the pointer. **Esc** or right-click cancels.
