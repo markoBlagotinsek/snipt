@@ -40,6 +40,18 @@ enum Settings {
         set { UserDefaults.standard.set(newValue.path, forKey: "saveFolder") }
     }
 
+    /// Asks for a folder to save screenshots in; nil if cancelled.
+    @MainActor static func pickFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        panel.directoryURL = saveFolder
+        NSApp.activate()
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
     static var namePattern: String {
         get { UserDefaults.standard.string(forKey: "namePattern") ?? namePatterns[0].format }
         set { UserDefaults.standard.set(newValue, forKey: "namePattern") }

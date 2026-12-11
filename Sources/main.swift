@@ -150,14 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Save Here"
-        panel.directoryURL = Settings.saveFolder
-        NSApp.activate()
-        if panel.runModal() == .OK, let url = panel.url { Settings.saveFolder = url }
+        if let url = Settings.pickFolder() { Settings.saveFolder = url }
     }
 
     @objc private func resetFolder() { UserDefaults.standard.removeObject(forKey: "saveFolder") }

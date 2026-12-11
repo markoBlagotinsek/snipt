@@ -107,16 +107,49 @@ final class Capturer {
 
     private func finish(_ image: CGImage, scale: CGFloat, screen: NSScreen) {
         close()
+        guard let shot = Saver.encode(image, scale: scale) else {
+            alert("Couldn't save the screenshot", "The image couldn't be converted to PNG.")
+            return
+        }
+        // Clipboard first: if writing the file fails, the screenshot isn't lost.
+        if Settings.copyToClipboard { shot.copyToClipboard() }
+        save(shot, image: image, scale: scale, screen: screen)
+    }
+
+    /// Writes the file; on failure keeps the screenshot on the clipboard and offers another folder.
+    private func save(_ shot: Saver.Shot, image: CGImage, scale: CGFloat, screen: NSScreen) {
         do {
-            let url = try Saver.save(image, scale: scale)
+            let url = try shot.write()
             if Settings.showToast { Toast.shared.show(image: image, scale: scale, url: url, on: screen) }
         } catch {
+            if !Settings.copyToClipboard { shot.copyToClipboard() }
             let a = NSAlert()
-            a.messageText = "Couldn't save the screenshot"
-            a.informativeText = error.localizedDescription
+            a.messageText = "Couldn't save to “\(Settings.saveFolder.lastPathComponent)”"
+            a.informativeText = "\(error.localizedDescription)\n\nThe screenshot is on the clipboard, so it isn't lost. Choose another folder to save it there."
+            a.addButton(withTitle: "Choose Folder…")
+            let canUseDefault = !Settings.usesDefaultFolder
+            if canUseDefault { a.addButton(withTitle: "Save to “\(Settings.defaultFolder.lastPathComponent)”") }
+            a.addButton(withTitle: "Keep on Clipboard")
             NSApp.activate()
-            a.runModal()
+            switch a.runModal() {
+            case .alertFirstButtonReturn:
+                guard let folder = Settings.pickFolder() else { return }
+                Settings.saveFolder = folder
+            case .alertSecondButtonReturn where canUseDefault:
+                UserDefaults.standard.removeObject(forKey: "saveFolder")
+            default:
+                return
+            }
+            save(shot, image: image, scale: scale, screen: screen)
         }
+    }
+
+    private func alert(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        NSApp.activate()
+        a.runModal()
     }
 
     private func askForPermission() {
@@ -302,25 +335,33 @@ final class SelectionView: NSView {
     }
 }
 
-/// Writes the PNG and copies it to the clipboard.
+/// Encodes a capture once, then writes it and/or copies it to the clipboard.
 enum Saver {
-    static func save(_ image: CGImage, scale: CGFloat) throws -> URL {
-        let rep = NSBitmapImageRep(cgImage: image)
-        // Point size = pixels / scale, so a Retina capture is stored at 144 dpi like macOS's own screenshots.
-        rep.size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        guard let png = rep.representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "Snipt", code: 1, userInfo: [NSLocalizedDescriptionKey: "PNG encoding failed"])
-        }
-        let url = try Settings.nextFileURL()
-        try png.write(to: url, options: .atomic)
+    struct Shot {
+        let png: Data
+        let tiff: Data?
 
-        if Settings.copyToClipboard {
+        func copyToClipboard() {
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.declareTypes([.png, .tiff], owner: nil)
             pb.setData(png, forType: .png)
-            if let tiff = rep.tiffRepresentation { pb.setData(tiff, forType: .tiff) }
+            if let tiff { pb.setData(tiff, forType: .tiff) }
         }
-        return url
+
+        /// Writes a new PNG in the save folder and returns its location.
+        func write() throws -> URL {
+            let url = try Settings.nextFileURL()
+            try png.write(to: url, options: .atomic)
+            return url
+        }
+    }
+
+    static func encode(_ image: CGImage, scale: CGFloat) -> Shot? {
+        let rep = NSBitmapImageRep(cgImage: image)
+        // Point size = pixels / scale, so a Retina capture is stored at 144 dpi like macOS's own screenshots.
+        rep.size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
+        return Shot(png: png, tiff: rep.tiffRepresentation)
     }
 }
