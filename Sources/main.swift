@@ -104,7 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Copy to Clipboard", #selector(toggleClipboard), on: Settings.copyToClipboard))
         menu.addItem(item("Show Confirmation", #selector(toggleToast), on: Settings.showToast))
-        menu.addItem(item("Launch at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled))
+        let login = item("Launch at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
+        if SMAppService.mainApp.status == .requiresApproval {
+            login.title = "Launch at Login (needs approval in System Settings…)"
+            login.state = .mixed
+        }
+        menu.addItem(login)
         menu.addItem(.separator())
 
         if !Permission.hasScreenAccess {
@@ -207,11 +212,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleToast() { Settings.showToast.toggle() }
 
     @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        // macOS can hold a registered login item until the user allows it in Login Items.
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems(); return }
         do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
         } catch {
-            let a = NSAlert(); a.messageText = "Couldn't change login item"; a.informativeText = error.localizedDescription; a.runModal()
+            NSApp.activate()   // accessory app: otherwise the alert can open behind other windows
+            let a = NSAlert(); a.messageText = "Couldn't change Launch at Login"; a.informativeText = error.localizedDescription; a.runModal()
         }
     }
 
@@ -263,8 +271,9 @@ if CommandLine.arguments.contains("--unregister-login-item") {
     exit(0)
 }
 
-// Only one copy runs at a time (e.g. login item firing while one is already open).
-if let me = Bundle.main.bundleIdentifier,
+// Only one copy runs at a time (e.g. login item firing while one is already open). A copy opened from
+// elsewhere (a new version on a disk image) carries on, so AppMover can offer to replace the running one.
+if MainActor.assumeIsolated({ AppMover.isInstalled }), let me = Bundle.main.bundleIdentifier,
    NSRunningApplication.runningApplications(withBundleIdentifier: me)
        .contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
     exit(0)

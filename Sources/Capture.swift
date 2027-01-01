@@ -13,6 +13,9 @@ final class Capturer {
     private var overlays: [OverlayWindow] = []
     private var keyMonitor: Any?
     private var busy = false
+    /// Counts capture attempts, so one that timed out is ignored if it finishes after all.
+    private var attempt = 0
+    private static let timeout: TimeInterval = 8
     /// Displays and this app's SCRunningApplication, fetched ahead of time so a capture doesn't wait for it.
     private var content: SCShareableContent?
 
@@ -44,9 +47,20 @@ final class Capturer {
         // Never touch ScreenCaptureKit without permission: each call would show the system pop-up again.
         guard Permission.hasScreenAccess else { askForPermission(); return }
         busy = true
+        attempt += 1
+        let current = attempt
+        // macOS sometimes never answers a capture; without this the shortcut would stay dead.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.timeout) { [weak self] in
+            guard let self, self.busy, self.attempt == current else { return }
+            self.attempt += 1
+            self.busy = false
+            self.content = nil
+            self.alert("Snipt couldn't capture the screen", "macOS didn't respond in time. Try again.")
+        }
         Task { @MainActor in
             var shots = await captureScreens(fresh: false)
-            if shots.isEmpty { shots = await captureScreens(fresh: true) }   // cached displays may be stale
+            if shots.isEmpty, attempt == current { shots = await captureScreens(fresh: true) }   // cached displays may be stale
+            guard attempt == current else { return }   // timed out meanwhile
             busy = false
             guard !shots.isEmpty else {
                 alert("Snipt couldn't capture the screen",
